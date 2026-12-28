@@ -914,6 +914,18 @@ function deleteChar(){
 }
 
 /* ---------- التشغيل ---------- */
+/* إذا كان عندها محادثة قديمة وما في ذاكرة بعد، بنبلّش العدّاد قريب من الحد
+   منشان أول رد جديد يبني الذاكرة من المحادثة اللي عنده */
+function seedPendingForExisting(){
+  var changed = false;
+  characters.forEach(function(c){
+    if(c.memPending || c.memory) return;
+    var h = chats[c.id];
+    if(Array.isArray(h) && h.length >= 4){ c.memPending = MEM_EVERY - 2; changed = true; }
+  });
+  if(changed) saveChars();
+}
+
 function init(){
   document.title = APP_NAME;
   var mt = document.querySelector('meta[name="apple-mobile-web-app-title"]');
@@ -944,6 +956,7 @@ function init(){
   $("btn-save-char").addEventListener("click", saveChar);
   $("btn-delete-char").addEventListener("click", deleteChar);
 
+  seedPendingForExisting();
   renderCharacters();
   refreshKeyState();
   fillAdv();
