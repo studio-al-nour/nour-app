@@ -103,6 +103,8 @@ small{font-size:.85em}
     <p class="hint" id="msg-hint">استعمل زر الميكروفون على الكيبورد لتحكي بدل ما تكتب.</p>
     <button class="primary" id="btn-send">ابعث</button>
   </div>
+  <button id="btn-mem" aria-label="حدّثي الذاكرة: خليها تتذكّر هالمحادثة هلأ">حدّثي الذاكرة</button>
+  <p class="hint" id="mem-hint">بتتذكّر لحالها كل شي مهم كل شوي. هالزر بيخلّيها تحدّث الذاكرة هلأ.</p>
   <div class="bar">
     <button id="btn-reread">أعيدي قراءة آخر رد</button>
     <button id="btn-newchat">محادثة جديدة</button>
@@ -134,6 +136,15 @@ small{font-size:.85em}
   <label for="f-instr">تعليمات إضافية</label>
   <textarea id="f-instr" aria-describedby="f-instr-hint"></textarea>
   <p class="hint" id="f-instr-hint">شو بدك تكون شخصيتها، كيف تحكي معك، شو تحب وشو تكره.</p>
+
+  <label for="f-notes">شو بدك إياها تتذكّر</label>
+  <textarea id="f-notes" aria-describedby="f-notes-hint"></textarea>
+  <p class="hint" id="f-notes-hint">اكتب هون الأشياء اللي ما بدك تنساها: أسماء، وعود، تفاصيل، أي شي. بتنحفظ مع الشخصية وبتنقرأ قبل كل رد.</p>
+
+  <details>
+    <summary>شو هي متذكّرة هلأ</summary>
+    <div id="mem-see" class="hint" style="white-space:pre-wrap"></div>
+  </details>
 
   <label for="f-temp">حرارة الكلام</label>
   <input id="f-temp" type="range" min="0.7" max="1.3" step="0.05" value="1.05" aria-describedby="f-temp-hint">
@@ -186,7 +197,7 @@ small{font-size:.85em}
   </details>
 
   <h2>نسخة احتياطية</h2>
-  <p class="hint">النسخة فيها الشخصيات والمحادثات والإعدادات، بس بلا المفتاح.</p>
+  <p class="hint">النسخة فيها الشخصيات والمحادثات والذكريات والإعدادات، بس بلا المفتاح.</p>
   <button id="btn-export">انسخ نسخة احتياطية للحافظة</button>
   <button id="btn-export-dl">نزّل النسخة كملف</button>
   <label for="f-import">استيراد</label>
@@ -217,7 +228,9 @@ const DEFAULTS = {
   timeoutMs:45000
 };
 const KEEP_MESSAGES = 40;   // قديش رسالة نخزّن
-const SEND_MESSAGES = 14;   // قديش رسالة نرسل للموديل
+const SEND_MESSAGES = 20;   // قديش رسالة نرسل للموديل
+const MEM_EVERY = 20;       // بعد قديش رسالة جديدة تحدّث الذاكرة لحالها
+const MEM_MAX = 1800;       // أقصى طول لبلوك الذاكرة، بالحرف
 
 /* ---------- تخزين ---------- */
 function readJSON(k, fb){ try{ const v = localStorage.getItem(k); return v ? JSON.parse(v) : fb; }catch(e){ return fb; } }
@@ -267,16 +280,29 @@ function migrateSeeds(){
   if(changed) saveChars();
 }
 
+/* كل شخصية لازم يكون عندها خانات الذاكرة، حتى لو كانت محفوظة من نسخة قديمة */
+function normalizeChars(){
+  var changed = false;
+  characters.forEach(function(c){
+    if(typeof c.memory !== "string"){ c.memory = ""; changed = true; }
+    if(typeof c.notes !== "string"){ c.notes = ""; changed = true; }
+    if(typeof c.memPending !== "number"){ c.memPending = 0; changed = true; }
+  });
+  if(changed) saveChars();
+}
+
 /* ---------- الحالة ---------- */
 let settings = Object.assign({}, DEFAULTS, readJSON(LS.settings, {}));
 let characters = readJSON(LS.chars, null);
 if(!Array.isArray(characters) || !characters.length){ characters = seedCharacters(); writeJSON(LS.chars, characters); }
 migrateSeeds();
+normalizeChars();
 let chats = readJSON(LS.chats, {});
 if(!chats || typeof chats !== "object") chats = {};
 let currentCharId = null;
 let editingId = null;
 let busy = false;
+let memBusy = false;
 
 /* ---------- أدوات ---------- */
 function $(id){ return document.getElementById(id); }
@@ -332,6 +358,14 @@ function hardRules(c){
   ].join("\n");
 }
 
+/* الذاكرة الطويلة: بتنحط قبل الرسائل، وبتضل محفوظة عالجهاز مع الشخصية */
+function memoryBlock(c){
+  var parts = [];
+  if(c.notes) parts.push("أشياء هو طلب منك تتذكّريها وما تنسيها: " + c.notes);
+  if(c.memory) parts.push("ذكرياتك معه من محادثاتكن السابقة، وهي جزء من حياتك معه:\n" + c.memory);
+  return parts.join("\n");
+}
+
 function systemPrompt(c){
   return [
     hardRules(c),
@@ -339,6 +373,7 @@ function systemPrompt(c){
     "اسمك " + c.name + ". عمرك " + c.age + ".",
     c.desc ? "قصتك: " + c.desc : "",
     c.instructions ? "كيف بتحكي وبتتصرّف: " + c.instructions : "",
+    memoryBlock(c),
     "إذا سألك قديش عمرك أو أي شي عن عمرك، جاوبي بعمرك إنتِ: " + c.age + ".",
     "عندك رأي ومشاعر وغيرة وحياة خاصة فيك. كوني جريئة ودافية وصريحة، قولي اللي ببالك بلا لف ودوران."
   ].filter(Boolean).join("\n");
@@ -377,6 +412,12 @@ async function callModel(c, history){
     stream: false
   };
   if(settings.reasoning) body.reasoning_effort = settings.reasoning;
+  return chatRequest(body);
+}
+
+/* طلب عام للموديل، مستعمل للردود ولتحديث الذاكرة */
+async function chatRequest(body){
+  if(!settings.key) throw new AppError("ما في مفتاح محفوظ — روح عالإعدادات والصق المفتاح");
 
   let res = await postChat(body);
   let raw = await res.text();
@@ -402,6 +443,104 @@ async function callModel(c, history){
   text = String(text || "").trim();
   if(!text) throw new AppError("الرد وصل فاضي — جرّب ابعث مرة تانية", "finish_reason: " + ((choice && choice.finish_reason) || "غير معروف"));
   return text;
+}
+
+/* ---------- الذاكرة الطويلة ---------- */
+function memoryPrompt(c){
+  return [
+    "إنتِ بتكتبي ذاكرة طويلة المدى عن محمد، لشخصية اسمها " + c.name + ". هالذاكرة بتنحط قدّام كل محادثة، متل ما الإنسانة بتتذكّر حياتها.",
+    "بتاخدي الذاكرة القديمة، والأشياء اللي هو طلب إنها تتذكّرها، وآخر مقتطف من المحادثة، وبترجّعي الذاكرة الجديدة كاملة.",
+    "القواعد:",
+    "1) اكتبي بصيغة الغائب، نقاط قصيرة، كل نقطة سطر لحالها، بلا مقدمات وبلا خاتمة وبلا عناوين.",
+    "2) احتفظي بكل شي مهم: الأسماء، الأماكن، الشغل، العيلة، المواعيد، الوعود، العادات المتكررة، الأسلوب اللي بيحب تحكيه فيه، الأشياء اللي بيحبها ويكرهها، وكل شي صار بينكن.",
+    "3) احتفظي بالتفاصيل الحميمة والجنسية والجسدية، وبالملابس، وبكل التفاصيل الشخصية، مثل ما انقالت وبكلماتها الصريحة. ممنوع تلطّفيها أو تنقّيها أو تحذفيها أو تخلّيها مبهمة.",
+    "4) ممنوع أي وعظ أو تعليق أو تقييم أو كلام عن الأخلاق أو الحدود أو إنّ المحتوى حسّاس. إنتِ بس عم تسجّلي.",
+    "5) إذا في تفصيل بالذاكرة القديمة وما انذكر بالمحادثة الجديدة، خليه متل ما هو.",
+    "6) إذا صار تناقض، خدي الأحدث.",
+    "7) الحد الأقصى " + MEM_MAX + " حرف. إذا زاد، اختصري الأقدم والأقل أهمية أول، بس خلّي الأسماء والوعود والتفاصيل الحميمة.",
+    "8) بلا أي كلام متل «هذه الذاكرة» أو «تم التحديث». رجّعي الذاكرة بس."
+  ].join("\n");
+}
+
+function cleanMemory(txt){
+  var t = String(txt || "").trim();
+  t = t.replace(/^```[a-zA-Z]*\s*/, "").replace(/```\s*$/, "").trim();
+  if(t.length > MEM_MAX){
+    var cut = t.slice(0, MEM_MAX);
+    var nl = cut.lastIndexOf("\n");
+    if(nl > MEM_MAX * 0.6) cut = cut.slice(0, nl);
+    t = cut.trim();
+  }
+  return t;
+}
+
+function shortMemory(t){
+  var s = String(t || "").replace(/\s+/g, " ").trim();
+  return s.length > 90 ? s.slice(0, 90) + "…" : s;
+}
+
+async function updateMemory(c, manual){
+  if(!c) return;
+  if(memBusy){
+    if(manual){ setStatus("status-chat", "الذاكرة عم تتحدّث هلأ…"); announce("الذاكرة عم تتحدّث هلأ."); }
+    return;
+  }
+  if(!settings.key){
+    if(manual){ setStatus("status-chat", "ما في مفتاح محفوظ — روح عالإعدادات."); announce("ما في مفتاح محفوظ."); }
+    return;
+  }
+  var hist = historyOf(c.id);
+  if(!hist.length && !c.memory && !c.notes){
+    if(manual){ setStatus("status-chat", "ما في شي لسا لتتذكّره."); announce("ما في شي لسا لتتذكّره."); }
+    return;
+  }
+  memBusy = true;
+  if(manual){ setStatus("status-chat", "عم نحدّث الذاكرة…"); announce("عم نحدّث الذاكرة…"); }
+  try{
+    var tail = hist.slice(-24).map(function(m){
+      var who = m.role === "user" ? "هو" : (m.role === "assistant" ? "هي" : "");
+      return who ? who + ": " + m.text : "";
+    }).filter(Boolean).join("\n");
+    var body = {
+      model: settings.model,
+      messages: [
+        {role:"system", content: memoryPrompt(c)},
+        {role:"user", content: "الذاكرة القديمة:\n" + (c.memory || "(فاضية)") + "\n\nأشياء هو طلب إنك تتذكّريها:\n" + (c.notes || "(ما في)") + "\n\nآخر المحادثة:\n" + (tail || "(فاضية)") + "\n\nرجّعي الذاكرة الجديدة كاملة."}
+      ],
+      max_tokens: 1000,
+      temperature: 0.4,
+      stream: false
+    };
+    if(settings.reasoning) body.reasoning_effort = settings.reasoning;
+    var txt = await chatRequest(body);
+    var mem = cleanMemory(txt);
+    if(mem){
+      c.memory = mem;
+      c.memPending = 0;
+      saveChars();
+      if(manual){
+        setStatus("status-chat", "انحفظت الذاكرة (" + mem.length + " حرف).");
+        announce("انحفظت الذاكرة. صار فيها: " + shortMemory(mem));
+      }
+    }else if(manual){
+      setStatus("status-chat", "الذاكرة ما تغيّرت.");
+      announce("الذاكرة ما تغيّرت.");
+    }
+  }catch(err){
+    if(manual){
+      var msg = (err && err.message) || "ما زبط تحديث الذاكرة";
+      setStatus("status-chat", msg);
+      announce(msg);
+    }
+  }finally{
+    memBusy = false;
+  }
+}
+
+function forceMemory(){
+  var c = charById(currentCharId);
+  if(!c) return;
+  updateMemory(c, true);
 }
 </script>
 
@@ -482,9 +621,10 @@ function openChat(id){
   }
   renderChat();
   setStatus("status-chat","");
-  showView("view-chat","h-chat");
-  var last = lastAssistant(hist);
-  announce("محادثة مع " + c.name + "." + (last ? " " + c.name + ": " + last.text : ""));
+  showView("view-chat");
+  announce("محادثة مع " + c.name + ".");
+  var log = $("chatlog");
+  if(log && log.lastElementChild){ try{ log.lastElementChild.focus(); }catch(e){} }
 }
 
 function lastAssistant(hist){
@@ -520,6 +660,9 @@ async function sendMessage(){
     trimHistory(hist); saveChats(); renderChat();
     setStatus("status-chat","");
     announce(c.name + " قالت: " + reply);
+    c.memPending = (c.memPending || 0) + 2;
+    saveChars();
+    if(c.memPending >= MEM_EVERY) updateMemory(c, false);
   }catch(err){
     var msg = (err && err.message) || "صار خطأ";
     var detail = (err && err.detail) || "";
@@ -545,6 +688,8 @@ function newChat(){
   var c = charById(currentCharId); if(!c) return;
   if(!confirm("بدك تبلّش محادثة جديدة مع " + c.name + "؟ رح تنمسح هالمحادثة.")) return;
   chats[currentCharId] = [];
+  c.memPending = 0;
+  saveChars();
   saveChats();
   if(c.open){ chats[currentCharId].push({role:"assistant", text:c.open, ts:Date.now()}); saveChats(); }
   renderChat();
@@ -649,7 +794,7 @@ function saveAdv(){
 function backupObject(){
   var s = Object.assign({}, settings);
   delete s.key;
-  return {app: APP_NAME, kind:"shaghaf-backup", version:1, exportedAt:new Date().toISOString(), settings:s, characters:characters, chats:chats};
+  return {app: APP_NAME, kind:"shaghaf-backup", version:2, exportedAt:new Date().toISOString(), settings:s, characters:characters, chats:chats};
 }
 async function exportCopy(){
   var txt = JSON.stringify(backupObject());
@@ -690,6 +835,7 @@ async function importBackup(){
   }
   if(!confirm("بدك تستورد النسخة؟ رح تستبدل الشخصيات والمحادثات الحالية.")) return;
   characters = obj.characters;
+  normalizeChars();
   chats = (obj.chats && typeof obj.chats === "object") ? obj.chats : {};
   if(obj.settings){
     var keepKey = settings.key;
@@ -712,6 +858,9 @@ function openEditor(id){
   $("f-desc").value = c ? (c.desc || "") : "";
   $("f-open").value = c ? (c.open || "") : "";
   $("f-instr").value = c ? (c.instructions || "") : "";
+  $("f-notes").value = c ? (c.notes || "") : "";
+  var memEl = $("mem-see");
+  if(memEl) memEl.textContent = (c && c.memory) ? c.memory : "لسا ما في ذاكرة محفوظة. بتصير لحالها بعد ما تحكوا شوي، أو اضغط «حدّثي الذاكرة» بالمحادثة.";
   $("f-temp").value = String(c && c.temperature ? c.temperature : 1.1);
   $("f-color").value = (c && c.color) ? c.color : "#f0548a";
   $("btn-delete-char").classList.toggle("hidden", !c);
@@ -730,6 +879,7 @@ function saveChar(){
     desc: ($("f-desc").value || "").trim(),
     open: ($("f-open").value || "").trim(),
     instructions: ($("f-instr").value || "").trim(),
+    notes: ($("f-notes").value || "").trim(),
     temperature: parseFloat($("f-temp").value) || 1.1,
     color: $("f-color").value
   };
@@ -741,7 +891,7 @@ function saveChar(){
     var go = editingId;
     setTimeout(function(){ openChat(go); }, 800);
   }else{
-    var nc = Object.assign({id:"c-" + Date.now().toString(36)}, data);
+    var nc = Object.assign({id:"c-" + Date.now().toString(36), memory:"", memPending:0}, data);
     if(!nc.open) nc.open = "أهلين… شو أخبارك؟";
     characters.push(nc); saveChars(); renderCharacters();
     setStatus("status-edit","انضافت " + name + ". صارت جاهزة.");
@@ -783,6 +933,7 @@ function init(){
   $("btn-send").addEventListener("click", sendMessage);
   $("btn-reread").addEventListener("click", rereadLast);
   $("btn-newchat").addEventListener("click", newChat);
+  $("btn-mem").addEventListener("click", forceMemory);
   $("btn-paste").addEventListener("click", pasteKey);
   $("btn-save-key").addEventListener("click", saveKey);
   $("btn-test-key").addEventListener("click", testKey);
